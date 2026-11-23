@@ -1,0 +1,63 @@
+# CastleWatch example config (written by the UI; hand-editable)
+ui:
+  bind: 127.0.0.1
+  port: 8742
+
+modules:
+  ssh_honeypot: true
+  decoy_ports: false
+  file_audit: true
+  auth_logs: true
+  host_snapshot: true
+  shadow_ai: true
+  instant_alerts: true
+  auto_block: false          # opt-in, reversible
+
+honeypots:
+  - port: 22
+    kind: ssh
+    reaction: alert_in_brief   # log_only | alert_in_brief | alert_now | block
+  - port: 3389
+    kind: rdp_banner
+    reaction: alert_now
+
+guarded_folders:
+  - path: /srv/finance
+    level: critical            # normal | high | critical
+    watch: [open, modify, copy, delete]
+    allowed_users: [alice, bob]
+    allowed_hours: "08:00-18:00"
+  - path: /srv/hr
+    level: high
+
+canary_files:
+  - path: /srv/finance/passwords.xlsx
+    template: passwords_xlsx
+  - path: /srv/hr/HR_salaries_2026.docx
+    template: salaries_docx
+
+shadow_ai:
+  approved_tools: []           # e.g. [ollama]
+  watch_ports: [11434, 1234, 1337, 8080]
+  watch_domains: [api.openai.com, api.anthropic.com, generativelanguage.googleapis.com]
+  model_file_extensions: [.gguf, .safetensors]
+  min_model_file_mb: 200
+  reaction: alert_now
+
+email:
+  brief_time: "07:00"
+  timezone: "Asia/Phnom_Penh"
+  recipients: ["security@example.com"]
+  instant_alert_recipients: ["admin@example.com"]
+  smtp: { host: smtp.example.com, port: 587, user: "", password_env: CASTLEWATCH_SMTP_PASSWORD, starttls: true }
+
+model:
+  endpoint: http://localhost:1337/v1      # Atomic Chat default
+  name: LFM3-1.7B
+  timeout_seconds: 600
+  fallback_template: true
+
+retention_days: 90
+allowlist:
+  ips: []
+  users: []
