@@ -18,3 +18,18 @@ llm:
   # Fallback: a local laptop model (also OpenAI-compatible).
   - base_url: http://127.0.0.1:8091/v1
     model: bonsai-uncensored
+
+# Alerts are off unless enabled. Secrets come from env vars, never the YAML.
+alerts:
+  email:
+    enabled: false
+    smtp_host: smtp.example.com
+    smtp_port: 587
+    smtp_user: alerts@example.com
+    smtp_password_env: CASTLEWATCH_SMTP_PASSWORD
+    from: alerts@example.com
+    to: [security@example.com]
+  telegram:
+    enabled: false
+    bot_token_env: CASTLEWATCH_TELEGRAM_TOKEN
+    chat_id: "123456789"

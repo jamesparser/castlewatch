@@ -69,13 +69,17 @@ python castlewatch.py watch --config config.yaml       # port + canary tripwires
 python castlewatch.py brief --config config.yaml       # daily brief
 ```
 
-## MCP server
+## MCP server (agent integration)
 
-`castlewatch_mcp.py` exposes the watch over stdio MCP: `status`,
-`events(limit, kind, since_hours)`, `brief`, `canary`. Point your MCP client at
-it (command `python`, args `["castlewatch_mcp.py"]`). The brief is written by
-whichever OpenAI-compatible model `config.yaml` lists first, so the same watch
-can use a local laptop model or an uncensored model on your own VPS.
+`castlewatch_mcp.py` is a stdio MCP server that lets an AI agent *read* what CastleWatch sees, so the agent can reason about your security without ever changing the box (the model has no actions). Tools: `status` (event totals, last event, canaries, active model chain), `events(limit, kind, since_hours)` (recent events from SQLite), `brief` (generate the daily brief now), `canary` (current canary-file states). Register it with your MCP client (command `python`, args `["castlewatch_mcp.py"]`). The brief is written by whichever OpenAI-compatible model `config.yaml` lists first, so the same watch can use a local model or an uncensored model on your own VPS.
+
+## Alerts (email + Telegram)
+
+Turn on delivery in `config.yaml` under `alerts` (secrets stay in env vars, never the YAML). `python notify.py --brief` generates a fresh brief and emails it / sends it to Telegram; `python notify.py` sends the latest brief file. See [docs/CUSTOMER-SETUP.md](docs/CUSTOMER-SETUP.md) for the exact config.
+
+## Customer setup
+
+A step-by-step deployment guide (install, run 24/7, MCP registration, email/Telegram alerts, and the daily-report cron) lives in [docs/CUSTOMER-SETUP.md](docs/CUSTOMER-SETUP.md).
 
 ## Tech stack
 
