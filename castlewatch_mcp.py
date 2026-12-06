@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import time
 import urllib.request
@@ -163,11 +164,90 @@ def brief() -> dict:
     return {"brief": text, "llm": used, "events_24h": len(rows)}
 
 
+def _run(cmd: str, timeout: int = 30) -> str:
+    try:
+        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout).stdout.strip()
+    except Exception as exc:  # noqa: BLE001
+        return f"(error: {exc})"
+
+
+def _ps(cmd: str) -> str:
+    return _run('powershell -NoProfile -Command "' + cmd + '"')
+
+
+def scan_device() -> dict:
+    """Snapshot of this host: top processes, listening ports, logged-in users."""
+    return {
+        "processes": _ps("Get-Process | Sort-Object CPU -Descending | Select-Object -First 25 Name,Id,CPU,@{n='MB';e={[math]::Round($_.WorkingSet64/1MB)}} | Format-Table -Auto")[:3500],
+        "listening_ports": _ps("Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,OwningProcess | Format-Table -Auto")[:2500],
+        "logged_in_users": _run("query user")[:800],
+    }
+
+
+def scan_network() -> dict:
+    """Snapshot of the network side: established connections + ARP table."""
+    return {
+        "established": _ps("Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,RemoteAddress,RemotePort,OwningProcess | Format-Table -Auto")[:3500],
+        "arp": _run("arp -a")[:1500],
+    }
+
+
+def _llm_chat(base_url, model, system, user, key):
+    body = json.dumps({
+        "model": model,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user[:5000]}],
+        "temperature": 0.2, "max_tokens": 450,
+    }).encode()
+    headers = {"content-type": "application/json"}
+    if key:
+        headers["authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions", data=body, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=180) as r:
+            return json.loads(r.read())["choices"][0]["message"]["content"]
+    except Exception:
+        return None
+
+
+def scan() -> dict:
+    """Actively scan this device and its network, then have the LLM hunt for attackers."""
+    dev, net = scan_device(), scan_network()
+    cfg = _cfg()
+    llm = cfg.get("llm")
+    chain = llm if isinstance(llm, list) else ([llm] if isinstance(llm, dict) else [])
+    summary = (
+        "DEVICE\n== processes (top 25 by CPU) ==\n" + dev["processes"] +
+        "\n\n== listening ports ==\n" + dev["listening_ports"] +
+        "\n\n== logged-in users ==\n" + dev["logged_in_users"] +
+        "\n\nNETWORK\n== established connections ==\n" + net["established"] +
+        "\n\n== arp table ==\n" + net["arp"])
+    system = (
+        "You are a host and network security scanner. Analyse the snapshot for signs of an attacker or compromise: "
+        "backdoors, unexpected remote-access tools (teamviewer/anydesk/ngrok/ssh tunnels), miners, C2 connections, "
+        "rogue listeners on unusual ports, unexpected remote IPs, suspicious users. "
+        "Return a short prioritised list: risk (high/med/low) + what you saw + why it is suspicious + what to check. "
+        "If nothing is suspicious, say so plainly. No markdown tables.")
+    analysis, used = None, None
+    for entry in chain:
+        if not isinstance(entry, dict):
+            continue
+        base, model = entry.get("base_url"), entry.get("model")
+        if not (base and model):
+            continue
+        key = os.environ.get(entry.get("api_key_env") or "", "") or str(entry.get("api_key") or "")
+        out = _llm_chat(base, model, system, summary, key)
+        if out:
+            analysis, used = out, f"{base} {model}"
+            break
+    return {"analysis": analysis, "llm": used, "device": dev, "network": net}
+
+
 TOOLS = {
     "status": (status, "CastleWatch status: event counts, last event, canaries, llm chain."),
     "events": (events, "Recent CastleWatch events. Args: limit (int), kind (str), since_hours (int)."),
     "brief": (brief, "Generate the daily security brief now via the omega2 MiniCPM (uncensored)."),
     "canary": (canary, "Current canary-file states (size/mtime)."),
+    "scan": (scan, "Actively scan THIS device and its network (processes, listeners, users, connections, ARP) and analyse with the LLM for attackers."),
 }
 SCHEMAS = {
     "status": {"type": "object", "properties": {}},
@@ -175,6 +255,7 @@ SCHEMAS = {
         "limit": {"type": "integer"}, "kind": {"type": "string"}, "since_hours": {"type": "integer"}}},
     "brief": {"type": "object", "properties": {}},
     "canary": {"type": "object", "properties": {}},
+    "scan": {"type": "object", "properties": {}},
 }
 
 

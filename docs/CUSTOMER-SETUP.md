@@ -85,6 +85,7 @@ Tools it exposes:
 | `status` | event totals, last event, canaries, active model chain |
 | `events(limit, kind, since_hours)` | recent events from the SQLite store |
 | `brief` | generate the daily brief now, via the configured model |
+| `scan` | actively scan this device and network (processes, listeners, users, connections, ARP) and have the LLM hunt for attackers |
 | `canary` | current canary-file states (size/mtime) |
 
 So an agent can ask "what hit the honeypot in the last 24h?", "did anyone touch
