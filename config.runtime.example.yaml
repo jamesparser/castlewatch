@@ -1,0 +1,20 @@
+# CastleWatch runtime config. Copy to config.yaml and edit.
+# The real config.yaml is gitignored (it holds environment-specific hosts,
+# canary paths and model endpoints).
+hosts:
+  - 127.0.0.1
+  - 192.0.2.10            # replace with a host you watch (e.g. your uncensored-model VPS)
+  - 192.0.2.20            # another host to watch
+ports: [22, 2222]
+canaries:
+  - ./passwords.txt
+interval: 120
+llm:
+  # Primary: an uncensored model on your own VPS, via any OpenAI-compatible endpoint.
+  # "local" is a model alias; swap in whatever name your server advertises.
+  - base_url: http://192.0.2.10:8097/v1
+    model: local
+    api_key_env: MINICPM_API_KEY
+  # Fallback: a local laptop model (also OpenAI-compatible).
+  - base_url: http://127.0.0.1:8091/v1
+    model: bonsai-uncensored

@@ -1,4 +1,11 @@
 __pycache__/
+*.pyc
 .env
 *.db
 *.log
+*.key
+*.pem
+# runtime state + the real config never go public (real hosts, events, private keys)
+data/
+config.yaml
+passwords.txt

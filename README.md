@@ -3,7 +3,7 @@
 **Local-first AI threat intelligence for small organizations.**
 CastleWatch watches the front gate (SSH honeypot, login attempts) *and* the rooms inside the castle (sensitive folders, canary files, shadow AI), then writes a plain-English daily security brief to the people who need it. Everything runs on the customer's own CPU and RAM with a ~1B-parameter local model. No logs leave the machine.
 
-> Status: **design / outline only.** No implementation yet. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> Status: **v0 implemented** in this repo: a working CLI (fake-SSH honeypot, port and canary tripwires, SQLite event store, daily brief written by an OpenAI-compatible model) plus a stdio MCP server (`castlewatch_mcp.py`) exposing `status`, `events`, `brief` and `canary` to an agent. See [docs/ROADMAP.md](docs/ROADMAP.md) for the path to the full product.
 
 ## Why
 
@@ -59,9 +59,33 @@ Users choose, without editing files:
 
 Default: Liquid AI **LFM3-1.7B** (4-bit GGUF, about 1 GB RAM), served locally through any OpenAI-compatible endpoint (Atomic Chat at `localhost:1337`, `llama-server`, Ollama or LM Studio). Swappable by config.
 
-## Tech stack (planned)
+## Quick start (v0)
 
-Python 3.11+, `asyncssh` (honeypot), `watchdog`/`inotify`/`auditd` + Windows event logs (file audit), `psutil` (process/port scan), SQLite, FastAPI + HTMX (settings UI, localhost-only), `aiosmtplib` (email).
+```bash
+pip install paramiko pyyaml
+cp config.runtime.example.yaml config.yaml   # then edit hosts/ports/canaries/llm
+python castlewatch.py honeypot --port 2222             # fake SSH gate
+python castlewatch.py watch --config config.yaml       # port + canary tripwires
+python castlewatch.py brief --config config.yaml       # daily brief
+```
+
+## MCP server
+
+`castlewatch_mcp.py` exposes the watch over stdio MCP: `status`,
+`events(limit, kind, since_hours)`, `brief`, `canary`. Point your MCP client at
+it (command `python`, args `["castlewatch_mcp.py"]`). The brief is written by
+whichever OpenAI-compatible model `config.yaml` lists first, so the same watch
+can use a local laptop model or an uncensored model on your own VPS.
+
+## Tech stack
+
+**v0 (this repo):** Python 3.11+, `paramiko` (SSH honeypot), `sqlite3` (event
+store), stdlib `urllib` (model call), `pyyaml` (config). The MCP server is
+stdlib-only.
+
+**Planned (M2+):** `watchdog`/`inotify`/`auditd` plus Windows event logs (file
+audit), `psutil` (process/port scan), FastAPI + HTMX (settings UI), and
+`aiosmtplib` (email).
 
 ## License
 
