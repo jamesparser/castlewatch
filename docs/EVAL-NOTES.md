@@ -5,7 +5,7 @@ Date: 2026-12-07. Machine: Windows 11, 16 GB RAM, no GPU used for this run
 `castlewatch.summarise()` from **the same event window** (1,048 events, last 24 h).
 
 Prompt: see `data/eval/prompt.txt`. Raw outputs: `data/eval/brief_lfm3.md` and
-`data/eval/brief_minicpm.md`. Machine-readable results: `data/eval/eval_results.json`.
+`data/eval/brief_fallback.md`. Machine-readable results: `data/eval/eval_results.json`.
 
 ## Ground truth in that window
 
