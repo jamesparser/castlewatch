@@ -14,7 +14,7 @@
 ## Known risks and mitigations
 | Risk | Mitigation |
 |---|---|
-| Prompt injection via attacker-controlled log strings | Quote/truncate/escape; model has no tools; severity from rules |
+| Prompt injection via attacker-controlled log strings | Quote/truncate/escape to 40 chars per field, newlines stripped; system prompt marks the log untrusted; model has no tools; severity from rules |
 | Small model hallucination | Model only rewrites structured findings; brief shows evidence ids; fallback template |
 | Honeypot becomes an attack surface | Low-interaction only, no shell, runs unprivileged, rate-limited, resource-capped |
 | False positives annoy users | Baselines, allowlists, severity tiers, daily digest by default |

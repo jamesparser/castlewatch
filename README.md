@@ -61,6 +61,8 @@ Users choose, without editing files:
 
 Default: Liquid AI **LFM3-1.7B** (4-bit GGUF, about 1 GB RAM), served locally through any OpenAI-compatible endpoint (Atomic Chat at `localhost:1337`, `llama-server`, Ollama or LM Studio). Swappable by config.
 
+For production, use the standard release build of the model rather than a fine-tuned variant. A variant that strips the model's own refusal behaviour removes one more layer that an injected instruction has to get past; the standard build still refuses, and the rules already keep the model away from anything it could act on.
+
 ## Quick start (v0)
 
 ```bash
