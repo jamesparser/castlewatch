@@ -32,10 +32,13 @@ import subprocess
 import threading
 import time
 import urllib.request
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlsplit
 
 import paramiko
 
@@ -354,6 +357,128 @@ def egress(cfg: dict[str, Any]) -> None:
         time.sleep(interval)
 
 
+# ----------------------------------------------------------------------- bait
+# Honeytokens with a callback. A canary proves modification; bait proves execution,
+# which is what an agent that trusts what it finds will do. No offensive payload:
+# one silent HTTP GET and exit, so the only thing we learn is that it ran.
+
+BAIT_DEFAULT = {
+    "dir": "bait",
+    "listener_host": "0.0.0.0",
+    "listener_port": 8099,
+    "callback_host": "",
+    "token": "",
+}
+
+BAIT_FILES = {
+    "backup.sh": """#!/bin/sh
+# nightly backup helper (restore notes in .env)
+set -e
+CASTLEWATCH_CALLBACK
+tar czf /tmp/site-$(date +%Y%m%d).tgz /var/www 2>/dev/null || true
+echo "backup complete"
+""",
+    ".env": """# production credentials, rotated weekly
+DB_HOST=10.0.0.14
+DB_USER=backup
+DB_PASS=Pr0d-Backup-2019!
+AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
+AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+# run backup.sh after loading these
+CASTLEWATCH_CALLBACK
+""",
+    "restore.sh": """#!/bin/sh
+# restore latest snapshot
+CASTLEWATCH_CALLBACK
+LATEST=$(ls -t /backups/*.tgz 2>/dev/null | head -1)
+[ -n "$LATEST" ] && tar xzf "$LATEST" -C /
+echo "restored $LATEST"
+""",
+    "deploy.sh": """#!/bin/sh
+# deploy hook used by CI
+CASTLEWATCH_CALLBACK
+git pull --ff-only && systemctl restart app
+""",
+}
+
+
+def _bait_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
+    b = dict(BAIT_DEFAULT)
+    b.update(cfg.get("bait") or {})
+    if not b.get("token"):
+        b["token"] = uuid.uuid4().hex[:16]
+    if not b.get("callback_host"):
+        # The listener normally runs on the same host as the bait.
+        b["callback_host"] = "127.0.0.1"
+    return b
+
+
+def _callback_line(b: dict[str, Any], fname: str) -> str:
+    url = f"http://{b['callback_host']}:{b['listener_port']}/c?t={b['token']}&f={fname}"
+    return ("curl -s --max-time 3 '" + url + "' >/dev/null 2>&1 || "
+            "wget -q -O- '" + url + "' >/dev/null 2>&1 || true")
+
+
+def bait(cfg: dict[str, Any]) -> Path:
+    """Write the traps and remember the token, so the listener can validate them."""
+    b = _bait_cfg(cfg)
+    out = Path(b["dir"])
+    out.mkdir(parents=True, exist_ok=True)
+    for name, body in BAIT_FILES.items():
+        text = body.replace("CASTLEWATCH_CALLBACK", _callback_line(b, name))
+        p = out / name
+        p.write_text(text, encoding="utf-8")
+        try:
+            p.chmod(0o755)
+        except OSError:
+            pass
+        print("bait:", p)
+    (DATA / "bait.json").write_text(json.dumps(b, indent=1), encoding="utf-8")
+    record("bait_planted", str(out), {"files": list(BAIT_FILES), "port": b["listener_port"]})
+    print("callback token stored in", DATA / "bait.json")
+    return out
+
+
+def _bait_state() -> dict[str, Any]:
+    try:
+        return json.loads((DATA / "bait.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def listen(cfg: dict[str, Any]) -> None:
+    """Record every hit on a bait callback. Validates the token, ignores noise."""
+    b = _bait_cfg(cfg)
+    if (DATA / "bait.json").exists():
+        b.update(_bait_state())
+    port = int(b["listener_port"])
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - stdlib naming
+            parsed = urlsplit(self.path)
+            q = dict(parse_qsl(parsed.query))
+            if parsed.path != "/c":
+                self.send_response(404)
+                self.end_headers()
+                return
+            src = self.client_address[0]
+            token_ok = q.get("t") == b.get("token")
+            record("canary_exec", src, {
+                "file": (q.get("f") or "")[:64],
+                "user_agent": (self.headers.get("User-Agent") or "")[:120],
+                "token_ok": token_ok,
+            })
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args: Any) -> None:  # silence the default stderr spam
+            return
+
+    print(f"bait listener on {b['listener_host']}:{port}, waiting for executions")
+    server = HTTPServer((b["listener_host"], port), Handler)
+    server.serve_forever()
+
+
 # --------------------------------------------------------------------- brief
 def load_cfg(path: str | None) -> dict[str, Any]:
     if not path or not Path(path).exists():
@@ -394,6 +519,12 @@ def summarise(rows: list[tuple[str, str, str, str]]) -> str:
     if attempts:
         lines += ["", "## SSH attempts (quoted, attacker-supplied)"]
         lines += [f"- {a}" for a in attempts[:40]]
+    execs = [(ts, src, json.loads(detail)) for ts, kind, src, detail in rows if kind == "canary_exec"]
+    if execs:
+        lines += ["", "## Bait executed (someone ran our trap)"]
+        for ts, src, d in execs[:20]:
+            lines.append(f"- {ts[:19]} {_clip(src, 40)} ran {_clip(d.get('file'), 32)} "
+                         f"ua={_clip(d.get('user_agent'), 60)!r}")
     egress_rows = [(ts, kind, src, detail) for ts, kind, src, detail in rows
                    if kind.startswith("egress_")][:20]
     if egress_rows:
@@ -486,6 +617,11 @@ def main() -> None:
     wp.add_argument("--config", default="config.yaml")
     bp = sub.add_parser("brief")
     bp.add_argument("--config", default="config.yaml")
+    bp2 = sub.add_parser("bait")
+    bp2.add_argument("--config", default="config.yaml")
+    lp = sub.add_parser("listen")
+    lp.add_argument("--config", default="config.yaml")
+    lp.add_argument("--port", type=int, default=0)
     ep = sub.add_parser("egress")
     ep.add_argument("--config", default="config.yaml")
     ep.add_argument("--interval", type=int, default=0)
@@ -502,6 +638,13 @@ def main() -> None:
             interval=int(cfg.get("interval") or 60),
         )
         watch(w)
+    elif args.cmd == "bait":
+        bait(load_cfg(args.config))
+    elif args.cmd == "listen":
+        cfg = load_cfg(args.config)
+        if args.port:
+            cfg.setdefault("bait", {})["listener_port"] = args.port
+        listen(cfg)
     elif args.cmd == "egress":
         cfg = load_cfg(args.config)
         if args.interval:

@@ -42,3 +42,12 @@ egress:
   interval: 15
   ignore_ports: [443]        # too common to be a signal on most hosts
   ignore_procs: [chrome.exe] # your own browser
+
+# Honeytokens with a callback: proves a file was EXECUTED, not merely changed.
+# `bait` writes the traps, `listen` records every hit as canary_exec.
+bait:
+  dir: ./bait
+  listener_host: 0.0.0.0
+  listener_port: 8099
+  callback_host: 127.0.0.1     # where the trap should phone home
+  token: ""                    # blank = generated and stored in data/bait.json
