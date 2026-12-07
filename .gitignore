@@ -9,3 +9,5 @@ __pycache__/
 data/
 config.yaml
 passwords.txt
+*.bak-*
+*.orig
