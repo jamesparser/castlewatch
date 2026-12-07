@@ -5,6 +5,8 @@ CastleWatch watches the front gate (SSH honeypot, login attempts) *and* the room
 
 > Status: **v0 implemented** in this repo: a working CLI (fake-SSH honeypot, port and canary tripwires, SQLite event store, daily brief written by an OpenAI-compatible model) plus a stdio MCP server (`castlewatch_mcp.py`) exposing `status`, `events`, `brief` and `canary` to an agent. See [docs/ROADMAP.md](docs/ROADMAP.md) for the path to the full product.
 
+**Demo video (2 min 11 s):** https://youtu.be/NgWUuulXvfM — a real run: honeypot capture, canary and port trips, a brief written by LFM3-1.7B on the same machine, email delivery, and an MCP client querying `status` / `events` / `brief`. Settings currently live in `config.yaml`; a settings UI is planned. Model comparison and prompt-injection results are in [docs/EVAL-NOTES.md](docs/EVAL-NOTES.md).
+
 ## Why
 
 Small teams have no SOC and cannot afford one. Existing tools are either enterprise-priced or dump raw alerts nobody reads. CastleWatch does the boring parts deterministically (collect, baseline, score) and uses a small on-device LLM only for what it is good at: turning a short list of findings into a readable brief.
