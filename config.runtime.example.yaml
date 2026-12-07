@@ -3,21 +3,22 @@
 # canary paths and model endpoints).
 hosts:
   - 127.0.0.1
-  - 192.0.2.10            # replace with a host you watch (e.g. your uncensored-model VPS)
+  - 192.0.2.10            # replace with a host you watch
   - 192.0.2.20            # another host to watch
 ports: [22, 2222]
 canaries:
   - ./passwords.txt
 interval: 120
 llm:
-  # Primary: an uncensored model on your own VPS, via any OpenAI-compatible endpoint.
-  # "local" is a model alias; swap in whatever name your server advertises.
-  - base_url: http://192.0.2.10:8097/v1
-    model: local
-    api_key_env: MINICPM_API_KEY
-  # Fallback: a local laptop model (also OpenAI-compatible).
-  - base_url: http://127.0.0.1:8091/v1
-    model: bonsai-uncensored
+  # Primary: LFM3-1.7B run on this device, exposed as an OpenAI-compatible
+  # endpoint. Atomic Chat serves on 127.0.0.1:1337 by default; llama.cpp
+  # (--port 1337) and Ollama expose the same API. No hosted model, no API key,
+  # and no logs leave the machine.
+  # `model` must match the name your server advertises. `lfm3-1.7b` is what
+  # llama.cpp reports when started with --alias lfm3-1.7b. Check yours with:
+  #   curl -s http://127.0.0.1:1337/v1/models
+  - base_url: http://127.0.0.1:1337/v1
+    model: lfm3-1.7b
 
 # Alerts are off unless enabled. Secrets come from env vars, never the YAML.
 alerts:

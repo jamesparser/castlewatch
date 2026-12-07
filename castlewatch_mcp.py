@@ -5,8 +5,8 @@ Exposes the local CastleWatch security watch as MCP tools so Hermes can query
 it:
   status()                         -> event counts, last event, canaries
   events(limit, kind, since_hours) -> recent events from the SQLite store
-  brief()                          -> daily brief written by the omega2 MiniCPM
-                                      (uncensored, via config.yaml llm chain)
+  brief()                          -> daily brief written by the configured local model
+                                      (via config.yaml llm chain)
   canary()                         -> current canary-file states
 
 Reads data/castlewatch.db and config.yaml directly; stdlib only (no paramiko,
@@ -100,6 +100,19 @@ def canary() -> dict:
     return out
 
 
+def _clip(value, limit: int = 40) -> str:
+    """Attacker-controlled text: one line, bounded, so it cannot swallow the prompt.
+
+    Usernames, passwords and canary paths come straight from the attacker, so they
+    are newline-stripped and truncated before they reach the model. Quoting alone
+    does not bound the size of an injection.
+    """
+    s = str(value if value is not None else "")
+    s = s.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    s = "".join(ch if ch.isprintable() else "?" for ch in s)
+    return s[:limit] + ("..." if len(s) > limit else "")
+
+
 def _summarise(rows: list[dict]) -> str:
     by_kind: dict[str, int] = {}
     attempts: list[str] = []
@@ -110,7 +123,7 @@ def _summarise(rows: list[dict]) -> str:
                 d = json.loads(r["detail"])
             except Exception:
                 d = {}
-            attempts.append(f'{r["ts"][:19]} {r["src"]} user={d.get("user")!r} pass={d.get("password")!r}')
+            attempts.append(f'{r["ts"][:19]} {_clip(r["src"], 40)} user={_clip(d.get("user"))!r} pass={_clip(d.get("password"))!r}')
     lines = ["# CastleWatch daily brief", "", f"Window: last 24h, {len(rows)} events", "", "## Counts"]
     for k, n in sorted(by_kind.items(), key=lambda x: -x[1]):
         lines.append(f"- {k}: {n}")
@@ -143,7 +156,9 @@ def _call_llm(base_url: str, model: str, text: str, key: str) -> str | None:
 def brief() -> dict:
     if not DB_PATH.exists():
         return {"brief": "no database yet", "llm": None}
-    rows = _rows(24, 200)
+    # same window as `castlewatch.py brief` (all rows in 24h, not a 200-row sample)
+    # so the two paths cannot report different totals for the same day
+    rows = _rows(24, 10_000_000)
     text = _summarise(rows)
     cfg = _cfg()
     llm = cfg.get("llm")
@@ -245,7 +260,7 @@ def scan() -> dict:
 TOOLS = {
     "status": (status, "CastleWatch status: event counts, last event, canaries, llm chain."),
     "events": (events, "Recent CastleWatch events. Args: limit (int), kind (str), since_hours (int)."),
-    "brief": (brief, "Generate the daily security brief now via the omega2 MiniCPM (uncensored)."),
+    "brief": (brief, "Generate the daily security brief now with the configured local model."),
     "canary": (canary, "Current canary-file states (size/mtime)."),
     "scan": (scan, "Actively scan THIS device and its network (processes, listeners, users, connections, ARP) and analyse with the LLM for attackers."),
 }

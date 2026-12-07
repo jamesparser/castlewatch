@@ -72,7 +72,10 @@ def send_email(cfg: dict, subject: str, body: str) -> str:
     msg["From"] = from_addr
     msg["To"] = ", ".join(to)
     with smtplib.SMTP(host, port, timeout=30) as s:
-        s.starttls()
+        # StartTLS by default, but allow smtp_starttls: false for relays that take
+        # plain SMTP on a trusted local port (and for local test sinks).
+        if bool(e.get("smtp_starttls", True)):
+            s.starttls()
         if user:
             s.login(user, pw)
         s.send_message(msg)

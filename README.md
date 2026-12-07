@@ -71,7 +71,7 @@ python castlewatch.py brief --config config.yaml       # daily brief
 
 ## MCP server (agent integration)
 
-`castlewatch_mcp.py` is a stdio MCP server that lets an AI agent *read* what CastleWatch sees, so the agent can reason about your security without ever changing the box (the model has no actions). Tools: `status` (event totals, last event, canaries, active model chain), `events(limit, kind, since_hours)` (recent events from SQLite), `brief` (generate the daily brief now), `canary` (current canary-file states), `scan` (actively scan this device and its network — processes, listeners, users, connections, ARP — and have the LLM hunt for attackers). Register it with your MCP client (command `python`, args `["castlewatch_mcp.py"]`). The brief is written by whichever OpenAI-compatible model `config.yaml` lists first, so the same watch can use a local model or an uncensored model on your own VPS.
+`castlewatch_mcp.py` is a stdio MCP server that lets an AI agent *read* what CastleWatch sees, so the agent can reason about your security without ever changing the box (the model has no actions). Tools: `status` (event totals, last event, canaries, active model chain), `events(limit, kind, since_hours)` (recent events from SQLite), `brief` (generate the daily brief now), `canary` (current canary-file states), `scan` (actively scan this device and its network — processes, listeners, users, connections, ARP — and have the LLM hunt for attackers). Register it with your MCP client (command `python`, args `["castlewatch_mcp.py"]`). The brief is written by whichever OpenAI-compatible model `config.yaml` lists first, so the same watch can use any local or self-hosted model you run.
 
 ## Alerts (email + Telegram)
 
