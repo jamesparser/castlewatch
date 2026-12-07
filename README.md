@@ -17,6 +17,7 @@ Small teams have no SOC and cannot afford one. Existing tools are either enterpr
 |---|---|---|
 | **Front gate** | Detect outside attackers | Fake SSH on port 22 that logs usernames, passwords and IPs; optional extra decoy ports |
 | **Inside the walls** | Detect insiders or intruders already in | Canary files and honey accounts, access auditing on guarded folders, unusual login times |
+| **Way out** | Detect something already in talking home | New outbound destinations, regular-interval beacons (the C2 shape), processes that were never seen before opening connections |
 | **Shadow AI** | Detect unapproved or rogue AI | Local LLM runtimes (Ollama, llama.cpp, LM Studio, Atomic Chat), model files (`.gguf`, `.safetensors`), traffic to AI API domains |
 | **Daily brief** | Make it readable | Local LLM summarizes pre-scored findings; emailed to chosen recipients |
 
@@ -70,6 +71,7 @@ pip install paramiko pyyaml
 cp config.runtime.example.yaml config.yaml   # then edit hosts/ports/canaries/llm
 python castlewatch.py honeypot --port 2222             # fake SSH gate
 python castlewatch.py watch --config config.yaml       # port + canary tripwires
+python castlewatch.py egress --config config.yaml      # outbound: new dests, beacons, new procs
 python castlewatch.py brief --config config.yaml       # daily brief
 ```
 

@@ -34,3 +34,11 @@ alerts:
     enabled: false
     bot_token_env: CASTLEWATCH_TELEGRAM_TOKEN
     chat_id: "123456789"
+
+# Outbound side: what is already inside and phoning out. Runs as
+# `python castlewatch.py egress`. First-seen destinations, regular-interval
+# beaconing and processes that were never seen before all become events.
+egress:
+  interval: 15
+  ignore_ports: [443]        # too common to be a signal on most hosts
+  ignore_procs: [chrome.exe] # your own browser
