@@ -407,16 +407,31 @@ def _save_blocks(blocks: dict[str, Any]) -> None:
     _blocks_path().write_text(json.dumps(blocks, indent=1), encoding="utf-8")
 
 
+def _run_ok(args: list[str], timeout: int = 20) -> tuple[bool, str]:
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)[:160]
+    return r.returncode == 0, (r.stdout + r.stderr).strip()[:160]
+
+
 def block_dest(ip: str) -> tuple[bool, str]:
     """Outbound block rule for one address. Idempotent."""
     name = BLOCK_PREFIX + ip
     if os.name == "nt":
         args = ["netsh", "advfirewall", "firewall", "add", "rule", f"name={name}",
                 "dir=out", "action=block", f"remoteip={ip}"]
-    elif _which("nft"):
-        args = ["nft", "add", "rule", "inet", "filter", "output", "ip", "daddr", ip, "drop"]
-    else:
+    elif _which("iptables"):
+        # iptables first: an nft install may carry no `inet filter` table at all
+        # (docker-only hosts), and creating one silently is worse than using OUTPUT.
+        if _run_ok(["iptables", "-C", "OUTPUT", "-d", ip, "-j", "DROP"])[0]:
+            return True, "already blocked"
         args = ["iptables", "-I", "OUTPUT", "-d", ip, "-j", "DROP"]
+    else:
+        _run_ok(["nft", "add", "table", "inet", "castlewatch"])
+        _run_ok(["nft", "add", "chain", "inet", "castlewatch", "output",
+                 "{", "type", "filter", "hook", "output", "priority", "0", ";", "}"])
+        args = ["nft", "add", "rule", "inet", "castlewatch", "output", "ip", "daddr", ip, "drop"]
     try:
         r = subprocess.run(args, capture_output=True, text=True, timeout=20)
     except Exception as exc:  # noqa: BLE001
@@ -434,20 +449,21 @@ def unblock_dest(ip: str) -> tuple[bool, str]:
     name = BLOCK_PREFIX + ip
     if os.name == "nt":
         args = ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={name}"]
-    elif _which("nft"):
-        # Rules are unnamed here, so flush by address match.
-        args = ["sh", "-c", f"nft -a list chain inet filter output | grep 'daddr {ip} drop' | "
-                            f"awk '{{print $NF}}' | xargs -r -n1 nft delete rule inet filter output handle"]
-    else:
+    elif _which("iptables"):
         args = ["iptables", "-D", "OUTPUT", "-d", ip, "-j", "DROP"]
+    else:
+        args = ["sh", "-c", f"nft -a list chain inet castlewatch output | grep 'daddr {ip} drop' | "
+                            f"awk '{{print $NF}}' | xargs -r -n1 nft delete rule inet castlewatch output handle"]
     try:
         r = subprocess.run(args, capture_output=True, text=True, timeout=20)
     except Exception as exc:  # noqa: BLE001
         return False, str(exc)[:160]
-    blocks = _load_blocks()
-    blocks.pop(ip, None)
-    _save_blocks(blocks)
-    return r.returncode == 0, (r.stdout + r.stderr).strip()[:160]
+    ok = r.returncode == 0
+    if ok:
+        blocks = _load_blocks()
+        blocks.pop(ip, None)
+        _save_blocks(blocks)
+    return ok, (r.stdout + r.stderr).strip()[:160]
 
 
 def kill_pid(pid: str) -> tuple[bool, str]:
