@@ -235,9 +235,45 @@ def _pid_names() -> dict[str, str]:
     return names
 
 
+def _local_port(addr: str) -> int:
+    """Port out of '0.0.0.0:443', '[::]:22' or '1.2.3.4:51820'."""
+    host, _, port = addr.rpartition(":")
+    return int(port) if port.isdigit() else 0
+
+
+def _listening_ports() -> set[int]:
+    """Ports this host accepts connections on, so accepted sockets are not read as egress."""
+    ports: set[int] = set()
+    try:
+        if os.name == "nt":
+            for line in _run(["netstat", "-ano", "-p", "tcp"]).splitlines():
+                parts = line.split()
+                if len(parts) >= 4 and parts[0].upper() == "TCP" and parts[3].upper() == "LISTENING":
+                    p = _local_port(parts[1])
+                    if p:
+                        ports.add(p)
+        else:
+            for line in _run(["ss", "-ltnH"]).splitlines():
+                parts = line.split()
+                if len(parts) >= 4:
+                    p = _local_port(parts[3])
+                    if p:
+                        ports.add(p)
+    except Exception:  # noqa: BLE001 - a failed listen probe must not blind the watcher
+        pass
+    return ports
+
+
 def egress_flows() -> list[dict[str, Any]]:
-    """Current outbound TCP flows as {proc, pid, dest, port}. Empty on failure."""
+    """Current outbound TCP flows as {proc, pid, dest, port}. Empty on failure.
+
+    Inbound connections appear in netstat/ss as ESTABLISHED with our own service
+    port on the local side. Counting those as egress recorded every web request to
+    a local server as a new destination (2,700/min on a browser laptop), so any
+    flow whose local port is a listening port is skipped here.
+    """
     flows: list[dict[str, Any]] = []
+    listeners = _listening_ports()
     if os.name == "nt":
         names = _pid_names()
         for line in _run(["netstat", "-ano", "-p", "tcp"]).splitlines():
@@ -246,6 +282,8 @@ def egress_flows() -> list[dict[str, Any]]:
                 continue
             state = parts[3].upper()
             if state not in ("ESTABLISHED", "SYN_SENT"):
+                continue
+            if _local_port(parts[1]) in listeners:
                 continue
             remote, pid = parts[2], parts[4]
             if ":" not in remote:
@@ -260,6 +298,9 @@ def egress_flows() -> list[dict[str, Any]]:
         for line in out.splitlines():
             parts = line.split()
             if len(parts) < 5:
+                continue
+            local = parts[4] if parts[0].startswith("tcp") else parts[5]
+            if _local_port(local) in listeners:
                 continue
             peer = parts[4] if parts[0].startswith("tcp") else parts[5]
             host, _, port = peer.rpartition(":")
