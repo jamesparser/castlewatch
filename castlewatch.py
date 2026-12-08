@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import socket
 import sqlite3
 import subprocess
@@ -264,6 +265,29 @@ def _listening_ports() -> set[int]:
     return ports
 
 
+def _local_ips() -> set[str]:
+    """Addresses that belong to this host, so a client talking to our own service
+    is not recorded as an outbound destination."""
+    ips: set[str] = set()
+    try:
+        ips.add(socket.gethostbyname(socket.gethostname()))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if os.name == "nt":
+            import subprocess as _sp
+
+            out = _sp.run(["ipconfig"], capture_output=True, text=True, timeout=10).stdout
+        else:
+            out = _run(["ip", "-o", "addr", "show"])
+        for tok in out.replace(":", " ").split():
+            if tok.count(".") == 3 and tok[0].isdigit():
+                ips.add(tok.split("/")[0])
+    except Exception:  # noqa: BLE001
+        pass
+    return ips
+
+
 def egress_flows() -> list[dict[str, Any]]:
     """Current outbound TCP flows as {proc, pid, dest, port}. Empty on failure.
 
@@ -274,6 +298,7 @@ def egress_flows() -> list[dict[str, Any]]:
     """
     flows: list[dict[str, Any]] = []
     listeners = _listening_ports()
+    own_ips = _local_ips()
     if os.name == "nt":
         names = _pid_names()
         for line in _run(["netstat", "-ano", "-p", "tcp"]).splitlines():
@@ -291,6 +316,8 @@ def egress_flows() -> list[dict[str, Any]]:
             host, _, port = remote.rpartition(":")
             if not port.isdigit():
                 continue
+            if host.strip("[]") in own_ips:
+                continue
             flows.append({"proc": names.get(pid, "pid:" + pid), "pid": pid,
                           "dest": host, "port": int(port), "state": state})
     else:
@@ -306,10 +333,15 @@ def egress_flows() -> list[dict[str, Any]]:
             host, _, port = peer.rpartition(":")
             if not port.isdigit():
                 continue
+            if host.strip("[]") in own_ips:
+                continue
             proc, pid = "unknown", ""
             if "users:" in line:
                 seg = line.split("users:", 1)[1]
-                proc = seg.split("(((", 1)[-1].split('"', 1)[0] or "unknown"
+                # ss prints users:(("proc",pid=123,fd=4)); the old split on "(("
+                # mangled the name into "((" for every flow.
+                m = re.search(r'\(\("([^"]+)"', seg)
+                proc = m.group(1) if m else "unknown"
                 if "pid=" in seg:
                     pid = seg.split("pid=", 1)[1].split(",", 1)[0].split(")")[0]
             flows.append({"proc": proc, "pid": pid, "dest": host.strip("[]"),
