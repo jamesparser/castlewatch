@@ -17,7 +17,7 @@ Small teams have no SOC and cannot afford one. Existing tools are either enterpr
 |---|---|---|
 | **Front gate** | Detect outside attackers | Fake SSH on port 22 that logs usernames, passwords and IPs; optional extra decoy ports |
 | **Inside the walls** | Detect insiders or intruders already in | Canary files and honey accounts, access auditing on guarded folders, unusual login times |
-| **Way out** | Detect something already in talking home | New outbound destinations, regular-interval beacons (the C2 shape), processes that were never seen before opening connections |
+| **Way out** | Detect something already in talking home | New outbound destinations, regular-interval beacons (the C2 shape), processes that were never seen before opening connections. [Details](docs/EGRESS.md) |
 | **Bait** | Prove a file was executed, not just changed | Honeytoken scripts and `.env` files that ping a local listener when run; records source address and user agent, and the egress watcher confirms the callback |
 | **Shadow AI** | Detect unapproved or rogue AI | Local LLM runtimes (Ollama, llama.cpp, LM Studio, Atomic Chat), model files (`.gguf`, `.safetensors`), traffic to AI API domains |
 | **Daily brief** | Make it readable | Local LLM summarizes pre-scored findings; emailed to chosen recipients |
