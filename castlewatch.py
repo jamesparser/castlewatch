@@ -374,6 +374,7 @@ def egress_tick(state: dict[str, Any], cfg: dict[str, Any], now: float | None = 
                                                   "jitter": round(jitter, 2),
                                                   "samples": len(gaps)})
                     emitted += 1
+                    _enforce(cfg, flow, "beacon", state)
         proc = flow["proc"]
         if proc not in state["procs"]:
             state["procs"][proc] = now
@@ -382,6 +383,127 @@ def egress_tick(state: dict[str, Any], cfg: dict[str, Any], now: float | None = 
             emitted += 1
     _save_egress_state(state)
     return emitted
+
+
+# ------------------------------------------------------------------ enforce
+# Detection is the default. These helpers only run when egress.enforce.enabled is
+# true, and every action is additive and named so it can be reverted by `unblock`.
+
+BLOCK_PREFIX = "CW-BLOCK-"
+
+
+def _blocks_path() -> Path:
+    return DATA / "blocks.json"
+
+
+def _load_blocks() -> dict[str, Any]:
+    try:
+        return json.loads(_blocks_path().read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _save_blocks(blocks: dict[str, Any]) -> None:
+    _blocks_path().write_text(json.dumps(blocks, indent=1), encoding="utf-8")
+
+
+def block_dest(ip: str) -> tuple[bool, str]:
+    """Outbound block rule for one address. Idempotent."""
+    name = BLOCK_PREFIX + ip
+    if os.name == "nt":
+        args = ["netsh", "advfirewall", "firewall", "add", "rule", f"name={name}",
+                "dir=out", "action=block", f"remoteip={ip}"]
+    elif _which("nft"):
+        args = ["nft", "add", "rule", "inet", "filter", "output", "ip", "daddr", ip, "drop"]
+    else:
+        args = ["iptables", "-I", "OUTPUT", "-d", ip, "-j", "DROP"]
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=20)
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)[:160]
+    out = (r.stdout + r.stderr).strip()[:160]
+    ok = r.returncode == 0
+    if ok:
+        blocks = _load_blocks()
+        blocks[ip] = {"rule": name, "at": datetime.now(timezone.utc).isoformat()}
+        _save_blocks(blocks)
+    return ok, out
+
+
+def unblock_dest(ip: str) -> tuple[bool, str]:
+    name = BLOCK_PREFIX + ip
+    if os.name == "nt":
+        args = ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={name}"]
+    elif _which("nft"):
+        # Rules are unnamed here, so flush by address match.
+        args = ["sh", "-c", f"nft -a list chain inet filter output | grep 'daddr {ip} drop' | "
+                            f"awk '{{print $NF}}' | xargs -r -n1 nft delete rule inet filter output handle"]
+    else:
+        args = ["iptables", "-D", "OUTPUT", "-d", ip, "-j", "DROP"]
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=20)
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)[:160]
+    blocks = _load_blocks()
+    blocks.pop(ip, None)
+    _save_blocks(blocks)
+    return r.returncode == 0, (r.stdout + r.stderr).strip()[:160]
+
+
+def kill_pid(pid: str) -> tuple[bool, str]:
+    if not str(pid).isdigit():
+        return False, "no pid"
+    args = (["taskkill", "/F", "/PID", str(pid)] if os.name == "nt" else ["kill", "-9", str(pid)])
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=15)
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)[:160]
+    return r.returncode == 0, (r.stdout + r.stderr).strip()[:160]
+
+
+def _which(name: str) -> bool:
+    for d in (os.environ.get("PATH") or "").split(os.pathsep):
+        p = Path(d) / name
+        if p.exists():
+            return True
+    return False
+
+
+def _enforce(cfg: dict[str, Any], flow: dict[str, Any], reason: str,
+             state: dict[str, Any]) -> None:
+    """Block and/or kill for one flow. Never raises: enforcement must not stop the watcher."""
+    ecfg = ((cfg.get("egress") or {}).get("enforce") or {})
+    if not ecfg.get("enabled"):
+        return
+    if flow["dest"] in (ecfg.get("allow_ips") or []) or flow["proc"] in (ecfg.get("allow_procs") or []):
+        return
+    if reason not in (ecfg.get("on") or ["beacon"]):
+        return
+    max_per_hour = int(ecfg.get("max_actions_per_hour") or 3)
+    now = time.time()
+    acts = [t for t in (state.get("actions") or []) if now - t < 3600]
+    if len(acts) >= max_per_hour:
+        record("egress_enforce_skipped", f"{flow['proc']}|{flow['dest']}", {"reason": "rate_limited"})
+        return
+    mode = str(ecfg.get("mode") or "block")
+    dry = bool(ecfg.get("dry_run") or False)
+    detail = {"proc": flow["proc"], "dest": flow["dest"], "port": flow["port"],
+              "pid": flow["pid"], "reason": reason, "mode": mode, "dry_run": dry}
+    if dry:
+        record("egress_enforce_dry", f"{flow['proc']}|{flow['dest']}", detail)
+        state.setdefault("actions", []).append(now)
+        return
+    if mode in ("block", "both"):
+        ok, msg = block_dest(flow["dest"])
+        detail["block_ok"], detail["block_msg"] = ok, msg
+        record("egress_blocked" if ok else "egress_enforce_failed",
+               f"{flow['proc']}|{flow['dest']}", detail)
+    if mode in ("kill", "both"):
+        ok, msg = kill_pid(flow["pid"])
+        detail["kill_ok"], detail["kill_msg"] = ok, msg
+        record("egress_killed" if ok else "egress_enforce_failed",
+               f"{flow['proc']}|{flow['dest']}", detail)
+    state.setdefault("actions", []).append(now)
 
 
 def egress(cfg: dict[str, Any]) -> None:
@@ -658,6 +780,10 @@ def main() -> None:
     wp.add_argument("--config", default="config.yaml")
     bp = sub.add_parser("brief")
     bp.add_argument("--config", default="config.yaml")
+    ub = sub.add_parser("unblock")
+    ub.add_argument("--config", default="config.yaml")
+    ub.add_argument("--ip", default="")
+    ub.add_argument("--all", action="store_true")
     bp2 = sub.add_parser("bait")
     bp2.add_argument("--config", default="config.yaml")
     lp = sub.add_parser("listen")
@@ -679,6 +805,14 @@ def main() -> None:
             interval=int(cfg.get("interval") or 60),
         )
         watch(w)
+    elif args.cmd == "unblock":
+        blocks = _load_blocks()
+        targets = list(blocks) if args.all else ([args.ip] if args.ip else [])
+        if not targets:
+            print("nothing to unblock (data/blocks.json is empty)")
+        for ip in targets:
+            ok, msg = unblock_dest(ip)
+            print(("unblocked " if ok else "failed ") + ip + (f" | {msg[:80]}" if msg else ""))
     elif args.cmd == "bait":
         bait(load_cfg(args.config))
     elif args.cmd == "listen":

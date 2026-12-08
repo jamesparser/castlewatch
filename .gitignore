@@ -12,3 +12,4 @@ passwords.txt
 *.bak-*
 *.orig
 bait/
+config.test*.yaml

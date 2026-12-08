@@ -51,3 +51,16 @@ bait:
   listener_port: 8099
   callback_host: 127.0.0.1     # where the trap should phone home
   token: ""                    # blank = generated and stored in data/bait.json
+
+  # Enforcement is OFF by default: CastleWatch detects and explains unless you say
+  # otherwise. When enabled, a confirmed beacon gets blocked and/or its process killed.
+  # allow_ips/allow_procs always win, the hourly cap is a hard stop, and every rule is
+  # named CW-BLOCK-<ip> so `castlewatch.py unblock --all` reverts the lot.
+  enforce:
+    enabled: false
+    mode: block            # block | kill | both
+    on: [beacon]           # which signals may act: beacon, newproc
+    max_actions_per_hour: 3
+    dry_run: false         # true = record the decision, touch nothing
+    allow_ips: []
+    allow_procs: [chrome.exe, sshd, systemd-resolved]

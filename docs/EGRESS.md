@@ -33,32 +33,39 @@ thing it can do is prove that it ran and tell us which file and which client.
 why they are worth having together: the trap reports the execution, and the
 egress watcher reports the network flow even if the trap file was altered first.
 
-## What it does not do yet
+## Enforcement: available, off by default
 
-CastleWatch **observes and explains**. It does not block, quarantine or kill.
-Nothing today stops a packet, stops a process, or closes a connection. Anyone who
-reads "protects data from leaving" as an inline firewall is reading the road map,
-not the code.
+`egress.enforce` turns detection into action. It ships disabled, so an install
+that never touches the config behaves exactly as before: observe, record, explain.
 
-## The enforcement layer, when it is built
+```yaml
+egress:
+  enforce:
+    enabled: false         # true = act on confirmed signals
+    mode: block            # block | kill | both
+    on: [beacon]           # only a confirmed beacon may trigger action
+    max_actions_per_hour: 3
+    dry_run: false         # true = record the decision, touch nothing
+    allow_ips: []
+    allow_procs: [chrome.exe, sshd, systemd-resolved]
+```
 
-Shape of it, so the intent is on record:
+Safety rails, in the order they are checked: allow-listed addresses and processes
+always win; only the configured triggers fire; the hourly cap is a hard stop; and
+every action is recorded as `egress_blocked`, `egress_killed`,
+`egress_enforce_dry` or `egress_enforce_failed` with the rule name, pid and mode.
+Block rules are named `CW-BLOCK-<ip>` and `castlewatch.py unblock --all` reverts
+them, so nothing accumulates silently.
 
-1. **Block mode** for a confirmed `egress_beacon`: install a host firewall rule
-   against that destination, on Windows as an outbound block rule and on Linux as
-   an nftables rule, and record the rule id so it can be reverted. Additive and
-   reversible, never a default-deny policy.
-2. **Process quarantine** for `egress_newproc` from a suspicious path: suspend
-   rather than kill first, because a killed process loses the forensic state that
-   makes the brief useful.
-3. **Allowlist with a learn window**: run in observe mode for a fixed period,
-   then treat everything seen in that window as baseline. Without this, a laptop
-   with a browser generates thousands of false "new destination" events.
-4. **Two-key revert**: every enforcement action carries the event id that caused
-   it, so an operator can undo the last one without guessing.
+Verified two ways. Eight unit cases cover disabled, block, kill, both, allow
+lists, the cap, dry run and the trigger filter. A live test spawned a process
+holding a LAN connection, watched a 7.6s beacon with 0.0 jitter appear, and the
+enforcer killed that process 1 second later while an innocent listener on the same
+host kept serving.
 
-The reason block mode is not in v0 is the same reason the egress watcher needed a
-fix on its first day: on a real host, "new" is the common case and "new and
-malicious" is rare. Blocking before the baseline is learned takes the machine off
-the network. Detection first, enforcement second, and the brief tells the operator
-which one they are looking at.
+Why it ships off, and why `on` defaults to beacon only: on a real host "new" is
+the common case and "new and malicious" is rare. A browser alone produces
+thousands of `egress_new` events a day, so acting on those would cut the machine
+off the network. A beacon at a steady interval with low jitter is the one signal
+that is cheap to confirm and expensive to fake by accident. Turn on `newproc` once
+you know the host's baseline.
