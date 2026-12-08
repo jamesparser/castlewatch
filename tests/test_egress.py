@@ -18,13 +18,16 @@ m.DB_PATH = tmp / "test.db"
 m.EGRESS_STATE = tmp / "egress_state.json"
 
 fake = [{"proc": "beacon.exe", "pid": "4242", "dest": "185.10.10.10", "port": 8443, "state": "ESTABLISHED"}]
-m.egress_flows = lambda: list(fake)
 m._save_egress_state = lambda s: m.EGRESS_STATE.write_text(json.dumps(s), encoding="utf-8")
 
 cfg = {"egress": {"ignore_ports": [443], "ignore_procs": ["chrome.exe"]}}
 state = m._load_egress_state()
 emitted = []
-for i, t in enumerate([1000.0, 1060.0, 1120.0, 1180.0, 1240.0, 1300.0]):
+# A beacon is a reconnect pattern: present, gone, present, gone at a steady
+# cadence. A socket that stays open every tick is a connection, not a beacon.
+ticks = [1000.0, 1060.0, 1120.0, 1180.0, 1240.0, 1300.0, 1360.0, 1420.0, 1480.0, 1540.0]
+for i, t in enumerate(ticks):
+    m.egress_flows = (lambda: list(fake)) if i % 2 == 0 else (lambda: [])
     n = m.egress_tick(state, cfg, now=t)
     emitted.append((i, n, len(state["seen"]), len(state["beacons"])))
 

@@ -376,10 +376,12 @@ def egress_tick(state: dict[str, Any], cfg: dict[str, Any], now: float | None = 
     """One poll. Returns how many signals were emitted."""
     now = now or time.time()
     emitted = 0
+    live_keys: set[str] = set()
     for flow in egress_flows():
         if _ignored(flow, cfg):
             continue
         key = f"{flow['proc']}|{flow['dest']}:{flow['port']}"
+        live_keys.add(key)
         rec = state["seen"].get(key)
         if rec is None:
             state["seen"][key] = {"first": now, "last": now, "count": 1, "gaps": []}
@@ -387,11 +389,15 @@ def egress_tick(state: dict[str, Any], cfg: dict[str, Any], now: float | None = 
                                        "port": flow["port"], "pid": flow["pid"]})
             emitted += 1
         else:
-            gap = now - rec.get("last", now)
             rec["count"] = int(rec.get("count", 1)) + 1
-            if BEACON_MIN_GAP <= gap <= BEACON_MAX_GAP:
-                rec.setdefault("gaps", []).append(round(gap, 1))
-                rec["gaps"] = rec["gaps"][-12:]
+            # Only a flow that went away and came back has a reconnect interval.
+            # A socket that simply stays open is not a beacon, it is a connection.
+            gone = rec.pop("gone", None)
+            if gone is not None:
+                gap = now - gone
+                if BEACON_MIN_GAP <= gap <= BEACON_MAX_GAP:
+                    rec.setdefault("gaps", []).append(round(gap, 1))
+                    rec["gaps"] = rec["gaps"][-12:]
             rec["last"] = now
             gaps = rec.get("gaps") or []
             if len(gaps) >= BEACON_MIN_SAMPLES and key not in state["beacons"]:
@@ -413,6 +419,13 @@ def egress_tick(state: dict[str, Any], cfg: dict[str, Any], now: float | None = 
             record("egress_newproc", proc, {"pid": flow["pid"], "dest": flow["dest"],
                                             "port": flow["port"]})
             emitted += 1
+    # Mark everything that vanished this tick, so its next sighting counts as a
+    # reconnect. Only recent keys are walked, the state holds tens of thousands.
+    for key, rec in state["seen"].items():
+        if key in live_keys:
+            continue
+        if "gone" not in rec and now - float(rec.get("last", 0) or 0) < 3600:
+            rec["gone"] = now
     _save_egress_state(state)
     return emitted
 
