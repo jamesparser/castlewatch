@@ -1,0 +1,27 @@
+# CastleWatch runtime config (real, laptop side)
+# GPU windows: LFM3 (:8091) is down Fri 14:00-21:00, weekends 06:00-21:00, weekdays 16:00-21:00.
+# The brief therefore lists lfm3 first and the omega2 uncensored model second, so a brief
+# always gets written even when the son has the GPU.
+
+hosts:
+  - 127.0.0.1
+  - 100.95.44.48      # omega2
+  - 100.106.98.7      # googlevps
+
+ports:
+  - 22
+  - 2222
+
+canaries:
+  - C:/Users/agnesagent/work/castlewatch/passwords.txt
+
+interval: 120
+
+llm:
+  # owner 2026-12-06: CastleWatch writes its brief with the omega2 VPS MiniCPM
+  # (uncensored) as primary; the laptop LFM3 is the speed fallback when it is up.
+  - base_url: http://100.95.44.48:8097/v1
+    model: local
+    api_key_env: MINICPM_API_KEY
+  - base_url: http://100.106.162.70:8091/v1
+    model: bonsai-uncensored
