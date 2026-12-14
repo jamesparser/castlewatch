@@ -211,6 +211,7 @@ def watch(cfg: Watch) -> None:
 #   egress_newproc process that was not in the baseline and is opening connections
 
 EGRESS_STATE = DATA / "egress_state.json"
+MAX_SEEN = 120000  # cap the baseline; browser churn grew it to 2.5M entries (420MB)
 BEACON_MIN_SAMPLES = 4
 BEACON_MIN_GAP = 5.0       # seconds; anything faster is polling noise
 BEACON_MAX_JITTER = 0.25   # stdev/mean
@@ -226,6 +227,10 @@ def _run(cmd: list[str]) -> str:
 
 
 def _pid_names() -> dict[str, str]:
+    return _cached("pid_names", 60.0, _pid_names_uncached)
+
+
+def _pid_names_uncached() -> dict[str, str]:
     """pid -> image name, Windows only (tasklist is already on the box)."""
     names: dict[str, str] = {}
     out = _run(["tasklist", "/fo", "csv", "/nh"])
@@ -242,7 +247,29 @@ def _local_port(addr: str) -> int:
     return int(port) if port.isdigit() else 0
 
 
+_CACHE: dict[str, tuple[float, Any]] = {}
+
+
+def _cached(key: str, ttl: float, fn):
+    """Memoise an expensive probe (netstat/tasklist/ipconfig) for ttl seconds.
+
+    Each egress tick used to shell out to netstat twice, ipconfig and tasklist;
+    on a browser-heavy laptop that burned ~25% of a core per role.
+    """
+    now = time.time()
+    hit = _CACHE.get(key)
+    if hit is not None and now - hit[0] < ttl:
+        return hit[1]
+    val = fn()
+    _CACHE[key] = (now, val)
+    return val
+
+
 def _listening_ports() -> set[int]:
+    return _cached("listeners", 60.0, _listening_ports_uncached)
+
+
+def _listening_ports_uncached() -> set[int]:
     """Ports this host accepts connections on, so accepted sockets are not read as egress."""
     ports: set[int] = set()
     try:
@@ -266,6 +293,10 @@ def _listening_ports() -> set[int]:
 
 
 def _local_ips() -> set[str]:
+    return _cached("local_ips", 600.0, _local_ips_uncached)
+
+
+def _local_ips_uncached() -> set[str]:
     """Addresses that belong to this host, so a client talking to our own service
     is not recorded as an outbound destination."""
     ips: set[str] = set()
@@ -359,8 +390,20 @@ def _load_egress_state() -> dict[str, Any]:
 
 
 def _save_egress_state(state: dict[str, Any]) -> None:
+    """Compact, atomic, bounded.
+
+    The old indent=1 dump of 2.5M seen entries re-serialised a 420MB file every
+    tick; that single write was the watcher's biggest CPU cost on this box.
+    """
     EGRESS_STATE.parent.mkdir(parents=True, exist_ok=True)
-    EGRESS_STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
+    seen = state.get("seen")
+    if isinstance(seen, dict) and len(seen) > MAX_SEEN:
+        state["seen"] = dict(
+            sorted(seen.items(), key=lambda kv: float(kv[1].get("last", 0)), reverse=True)[:MAX_SEEN]
+        )
+    tmp = EGRESS_STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, separators=(",", ":")), encoding="utf-8")
+    os.replace(tmp, EGRESS_STATE)
 
 
 def _ignored(flow: dict[str, Any], cfg: dict[str, Any]) -> bool:
@@ -573,9 +616,15 @@ def egress(cfg: dict[str, Any]) -> None:
     state = _load_egress_state()
     print(f"egress watcher up, polling every {interval}s "
           f"({len(state['seen'])} known destinations, {len(state['procs'])} known processes)")
+    last_save = time.time()
     while True:
         try:
-            egress_tick(state, cfg)
+            emitted = egress_tick(state, cfg)
+            # persist on new signals, otherwise every 5 minutes: restart continuity
+            # does not need a disk write of the whole baseline on every poll
+            if emitted or time.time() - last_save >= 300:
+                _save_egress_state(state)
+                last_save = time.time()
         except Exception as exc:  # noqa: BLE001 - never die on one bad poll
             print("egress poll error:", type(exc).__name__, str(exc)[:120])
         time.sleep(interval)

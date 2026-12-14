@@ -1,0 +1,4 @@
+Set sh = CreateObject("WScript.Shell")
+sh.CurrentDirectory = "C:\Users\agnesagent\work\castlewatch"
+sh.Run """C:\Users\agnesagent\AppData\Local\hermes\hermes-agent\venv\Scripts\python.exe"" castlewatch.py honeypot --port 2222", 0, False
+sh.Run """C:\Users\agnesagent\AppData\Local\hermes\hermes-agent\venv\Scripts\python.exe"" castlewatch.py watch --config config.yaml", 0, False
