@@ -125,6 +125,15 @@ def _host_key() -> paramiko.RSAKey:
 
 def serve_one(client: socket.socket, addr: tuple[str, str]) -> None:
     src = f"{addr[0]}:{addr[1]}"
+    # Our own scanners (vps_hunt probes 127.0.0.1:2222, the fleet health checks) opened
+    # thousands of non-SSH connections a day and every one became an "ssh_error", burying
+    # the real internet scanners. Loopback is never an attacker: close and record nothing.
+    if addr[0] in ("127.0.0.1", "::1"):
+        try:
+            client.close()
+        except OSError:
+            pass
+        return
     try:
         transport = paramiko.Transport(client)
         transport.local_version = "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6"
