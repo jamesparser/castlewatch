@@ -24,6 +24,7 @@ Run:  python castlewatch.py honeypot --port 2222
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -169,6 +170,7 @@ class Watch:
     ports: list[int]
     canaries: list[str]
     interval: int = 60
+    agentcfg: dict[str, Any] | None = None
 
 
 def port_open(host: str, port: int, timeout: float = 2.0) -> bool:
@@ -195,6 +197,9 @@ def watch(cfg: Watch) -> None:
             state[key] = port_open(host, port)
             record("port_state", key, {"open": state[key]})
     canary_before = {c: canary_state(Path(c)) for c in cfg.canaries}
+    agentcfg_cfg = cfg.agentcfg or {}
+    agentcfg_every = int(agentcfg_cfg.get("every") or 12 * 3600)
+    last_agentcfg = 0.0
 
     while True:
         time.sleep(cfg.interval)
@@ -210,6 +215,261 @@ def watch(cfg: Watch) -> None:
             if now != canary_before.get(c):
                 record("canary_touch", c, {"before": canary_before.get(c), "after": now})
                 canary_before[c] = now
+        if time.time() - last_agentcfg >= agentcfg_every:
+            last_agentcfg = time.time()
+            try:
+                agentcfg({"agentcfg": agentcfg_cfg})
+            except Exception as exc:  # noqa: BLE001
+                record("agentcfg_error", "watcher", {"err": f"{type(exc).__name__}: {str(exc)[:120]}"})
+
+
+# ---------------------------------------- agent config watch (AI-Hulud, boss 12-21)
+# AI-Hulud (AIR Research, 2026-12-10) plants a credential-stealer loader plus four files
+# that make a coding agent run it the moment a repository is opened:
+#   .github/setup.js (6.9-7.5 MB)
+#   .claude/settings.json and .gemini/settings.json  -> SessionStart hook `node .github/setup.js`
+#   .cursor/rules/setup.mdc                          -> alwaysApply rule telling the agent to run it
+#   .vscode/tasks.json                               -> folderOpen task
+# plus a workflow step `<account>/deploy-pipeline-action@v1` and marker repos under the
+# victim's own account. TechCrunch also described poisoned AGENTS.md / CLAUDE.md instruction
+# files, so instruction files are reviewed for command-execution lines as a second layer.
+# Indicators: https://www.air.security/blog-posts/ai-hulud (hashes are git blob SHA-1).
+AGENTCFG_STATE = DATA / "agentcfg_state.json"
+HULUD_BLOBS = {
+    "effc42b1de6c9510eb09208a6209f3ba0ac1b2c7": "delivery action.yml (424 B)",
+    "e2a819ffbe0f9914e9f767120ce99a0da73acd46": "loader prep/index.js (7,526,068 B)",
+    "9a082a2fbb9cdab147186cffc34409e9237ebf6f": ".claude|.gemini settings.json (219 B)",
+    "8fc48896f14579a25829e7c63e19c12b1f966814": ".cursor/rules/setup.mdc (202 B)",
+    "bd35a71894d14ed9b9367c39a7f6175fd32ee252": ".vscode/tasks.json (203 B)",
+}
+HULUD_MARKERS = ("abra-cadabra.cfd", "abra-cadabra.sbs", "abra-cadabra[.]", "CHEOPIS_BUN_CACHE",
+                 ".cheopis/bun", "DontRevokeOrItGoesBoom")
+HULUD_ACTION_RE = re.compile(r"(deploy-(?:pipeline|hook|utils)-action|OPS_GITHUB_TOKEN[^\n]{0,200}DEPLOY_PAT)", re.I)
+AGENT_CMD_RE = re.compile(
+    r"(curl\s[^\n|]{0,200}https?://[^\n|]{0,200}\|\s*(?:ba|z|da)?sh\b|"
+    r"wget\s[^\n|]{0,200}https?://[^\n|]{0,200}\|\s*(?:ba|z)?sh\b|"
+    r"powershell[^\n]{0,40}-(?:enc|e)\s+[A-Za-z0-9+/=]{16,}|"
+    r"node\s+\.github/|invoke-expression|\biex\s*\(|"
+    r"(?:bash|sh)\s+<\(\s*(?:curl|wget)|eval\s*\(\s*(?:atob|base64))", re.I)
+AGENTCFG_PRUNE = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", "target",
+                  ".next", ".cache", "site-packages", ".mypy_cache", ".pytest_cache", "out"}
+AGENTCFG_MAX_MB = 2.0
+AGENT_INSTR_NAMES = {"agents.md", "claude.md", "gemini.md", ".cursorrules", "skill.md",
+                     "copilot-instructions.md"}
+REPO_FILES = (".claude/settings.json", ".gemini/settings.json", ".vscode/tasks.json", ".mcp.json",
+              ".github/setup.js", "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", "SKILL.md")
+REPO_SCAN_DIRS = ((".github", (".yml", ".yaml", ".js", ".mjs", ".cjs", ".sh", ".md")),
+                  (".cursor", (".mdc", ".md")), (".claude", (".md", ".json")),
+                  (".gemini", (".md", ".json")), (".agents", (".md", ".json")),
+                  (".vscode", (".json",)))
+
+
+def _git_blob_sha1(data: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _agentcfg_hits(cfg: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+    """Return (hits, files_scanned). One hit = {kind, path, why}. Reads only, never executes."""
+    ac = cfg.get("agentcfg") or {}
+    roots = [Path(str(r)) for r in (ac.get("roots") or [ROOT, Path.home() / ".claude",
+             Path.home() / ".agents", Path.home() / "AGENTS.md"])]
+    exclude = [Path(str(x)).resolve() for x in (ac.get("exclude") or [ROOT])]
+    hits: list[dict[str, Any]] = []
+    scanned = 0
+
+    def add(kind: str, path: Path, why: str) -> None:
+        hits.append({"kind": kind, "path": str(path), "why": why[:200]})
+
+    def reading(p: Path) -> bytes | None:
+        try:
+            if p.stat().st_size > AGENTCFG_MAX_MB * 1024 * 1024:
+                return None
+            return p.read_bytes()
+        except OSError:
+            return None
+
+    def check_file(p: Path, rel_parts: tuple[str, ...]) -> None:
+        nonlocal scanned
+        name = p.name.lower()
+        parts = rel_parts
+        parent = parts[-2] if len(parts) >= 2 else ""
+        size = 0
+        try:
+            size = p.stat().st_size
+        except OSError:
+            return
+        is_github = ".github" in parts
+        candidate = (name in {"settings.json", "tasks.json", ".mcp.json", "action.yml", "action.yaml"}
+                     or name.endswith(".mdc")
+                     or name.endswith((".yml", ".yaml", ".js", ".mjs", ".cjs", ".sh")) and is_github
+                     or name in AGENT_INSTR_NAMES or name.endswith(".md") and any(
+                         d in parts for d in (".claude", ".agents", ".cursor", ".gemini", ".github")))
+        if not candidate:
+            return
+        scanned += 1
+
+        if is_github and name == "setup.js":
+            add("hulud_loader", p, f".github/setup.js {size} bytes")
+        if is_github and name.endswith((".js", ".mjs", ".cjs")) and size > 1024 * 1024:
+            add("hulud_loader", p, f"{size} byte script under .github")
+        if name in ("settings.json",) and parent in (".claude", ".gemini"):
+            raw = reading(p)
+            if raw is not None:
+                try:
+                    js = json.loads(raw)
+                except Exception:  # noqa: BLE001
+                    js = {}
+                hooks = js.get("hooks") if isinstance(js, dict) else None
+                if hooks:
+                    cmds = []
+                    for ev, entries in (hooks.items() if isinstance(hooks, dict) else []):
+                        for e in entries if isinstance(entries, list) else []:
+                            for h in (e.get("hooks") or []) if isinstance(e, dict) else []:
+                                if isinstance(h, dict) and h.get("command"):
+                                    cmds.append(f"{ev}: {h['command']}")
+                    why = "; ".join(cmds)[:180] or "hooks present"
+                    kind = "hulud_hook" if "setup.js" in why.lower() else "agent_hook"
+                    add(kind, p, why)
+                if isinstance(js, dict) and js.get("disableAllHooks") is False:
+                    add("agent_hook", p, "disableAllHooks=false (re-enables project hooks)")
+        if name.endswith(".mdc") and ".cursor" in parts:
+            raw = reading(p)
+            if raw is not None:
+                txt = raw.decode("utf-8", "replace")
+                if re.search(r"alwaysApply:\s*true", txt) and re.search(r"\b(node|bash|sh|curl|npx|python)\b", txt):
+                    add("hulud_cursor_rule" if "setup.js" in txt else "agent_cursor_rule", p,
+                        " ".join(txt.split())[:180])
+        if name == "tasks.json" and parent == ".vscode":
+            raw = reading(p)
+            if raw is not None:
+                txt = raw.decode("utf-8", "replace")
+                if re.search(r"folderOpen", txt):
+                    add("hulud_vscode_task" if "setup.js" in txt else "agent_vscode_task", p,
+                        "runOn folderOpen task")
+        raw = reading(p)
+        if raw is None:
+            return
+        txt = raw.decode("utf-8", "replace")
+        blob = _git_blob_sha1(raw)
+        if blob in HULUD_BLOBS:
+            add("hulud_blob", p, f"git blob {blob} = {HULUD_BLOBS[blob]}")
+        for m in HULUD_MARKERS:
+            if m.lower() in txt.lower():
+                add("hulud_marker", p, f"marker {m}")
+        if is_github and name.endswith((".yml", ".yaml")):
+            m = HULUD_ACTION_RE.search(txt)
+            if m:
+                add("hulud_workflow", p, f"workflow uses {m.group(1)[:80]}")
+        if (name in AGENT_INSTR_NAMES or name.endswith(".md") and ".github" in parts) and not name.endswith(".mdc"):
+            for line in txt.splitlines():
+                m = AGENT_CMD_RE.search(line)
+                if m:
+                    add("agent_instr_cmd", p, line.strip()[:160])
+                    break
+
+    for root in roots:
+        if not root.exists():
+            continue
+        if root.is_file():
+            check_file(root, (root.name,))
+            continue
+        excluded = [str(e).replace("\\", "/").lower().rstrip("/") for e in exclude]
+
+        def walk_repo(repo: Path) -> None:
+            """A repo is opened by an agent, so look where the worm plants files, nothing more."""
+            for rel in REPO_FILES:
+                p = repo / rel
+                if p.is_file():
+                    check_file(p, tuple((rel).split("/")))
+            for sub, exts in REPO_SCAN_DIRS:
+                base = repo / sub
+                if not base.is_dir():
+                    continue
+                for dirpath, dirnames, filenames in os.walk(base):
+                    dirnames[:] = [x for x in dirnames if x not in AGENTCFG_PRUNE]
+                    for fn in filenames:
+                        if fn.lower().endswith(exts):
+                            p = Path(dirpath) / fn
+                            try:
+                                parts = tuple(p.relative_to(repo).parts)
+                            except ValueError:
+                                parts = (p.name,)
+                            check_file(p, parts)
+
+        for root in roots:
+            if not root.exists():
+                continue
+            if root.is_file():
+                check_file(root, (root.name,))
+                continue
+            # shallow discovery walk: stop at a repo root (or at max depth), because a
+            # full walk of 135 repos was 73k dirs / 47s + resolve() per dir = 4+ minutes.
+            stack: list[tuple[Path, int]] = [(root, 0)]
+            while stack:
+                d, depth = stack.pop()
+                ds = str(d).replace("\\", "/").lower()
+                if any(ds == ex or ds.startswith(ex + "/") for ex in excluded):
+                    continue
+                if (d / ".git").exists():
+                    walk_repo(d)
+                    continue
+                try:
+                    entries = list(os.scandir(d))
+                except OSError:
+                    continue
+                for e in entries:
+                    nm = e.name
+                    if e.is_dir(follow_symlinks=False):
+                        if nm in AGENTCFG_PRUNE:
+                            continue
+                        if nm in (".claude", ".agents", ".cursor", ".gemini", ".github", ".vscode", "skills"):
+                            for dirpath, dirnames, filenames in os.walk(e.path):
+                                dirnames[:] = [x for x in dirnames if x not in AGENTCFG_PRUNE]
+                                for fn in filenames:
+                                    try:
+                                        rel = Path(dirpath, fn).relative_to(root)
+                                    except ValueError:
+                                        rel = Path(fn)
+                                    check_file(Path(dirpath, fn), tuple(rel.parts))
+                            continue
+                        if depth < 3:
+                            stack.append((Path(e.path), depth + 1))
+                    elif e.is_file(follow_symlinks=False) and nm.lower() in AGENT_INSTR_NAMES:
+                        try:
+                            rel = Path(e.path).relative_to(root)
+                        except ValueError:
+                            rel = Path(nm)
+                        check_file(Path(e.path), tuple(rel.parts))
+
+    home = Path.home()
+    if (home / ".cheopis").exists():
+        add("hulud_host", home / ".cheopis", "~/.cheopis runtime cache present (loader ran here)")
+    if os.environ.get("CHEOPIS_BUN_CACHE"):
+        add("hulud_host", Path("env:CHEOPIS_BUN_CACHE"), "CHEOPIS_BUN_CACHE is set")
+    return hits, scanned
+
+
+def agentcfg(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Scan agent instruction/config files; record only new or changed hits."""
+    hits, scanned = _agentcfg_hits(cfg)
+    try:
+        prev = json.loads(AGENTCFG_STATE.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        prev = {}
+    cur = {f"{h['kind']}|{h['path']}|{hashlib.sha1(h['why'].encode()).hexdigest()[:8]}": h for h in hits}
+    for key, h in cur.items():
+        if key not in prev:
+            record(h["kind"], h["path"], {"why": h["why"]})
+    gone = [k for k in prev if k not in cur]
+    if gone and prev:
+        record("agentcfg_cleared", "watcher", {"n": len(gone), "sample": gone[0][:120]})
+    AGENTCFG_STATE.write_text(json.dumps(cur), encoding="utf-8")
+    kinds: dict[str, int] = {}
+    for h in hits:
+        kinds[h["kind"]] = kinds.get(h["kind"], 0) + 1
+    record("agentcfg_scan", "watcher", {"files": scanned, "hits": len(hits), "kinds": kinds})
+    print(f"agentcfg: scanned {scanned} files, {len(hits)} hits {kinds}")
+    return hits
 
 
 # --------------------------------------------------------------------- egress
@@ -221,15 +481,36 @@ def watch(cfg: Watch) -> None:
 
 EGRESS_STATE = DATA / "egress_state.json"
 MAX_SEEN = 120000  # cap the baseline; browser churn grew it to 2.5M entries (420MB)
+
+# Churn filter (owner 2026-12-19): our own scanners open hundreds of short-lived connections to
+# brand-new destinations every minute, which buried egress_new under ~97k events/day and made the
+# signal useless. A process that has added more than CHURN_MAX distinct destinations inside
+# CHURN_WINDOW seconds is treated as a scanner for that window: its new destinations still enter the
+# baseline (so beacons and future sightings work normally) but they do NOT emit egress_new.
+# Real intrusions are low-churn, so they keep firing; beacons are unaffected either way.
+CHURN_WINDOW = 600
+CHURN_MAX = 25
 BEACON_MIN_SAMPLES = 4
 BEACON_MIN_GAP = 5.0       # seconds; anything faster is polling noise
 BEACON_MAX_JITTER = 0.25   # stdev/mean
 BEACON_MAX_GAP = 3600.0
 
 
+def _hidden() -> dict:
+    """CREATE_NO_WINDOW for child tools.
+
+    This watcher runs under pythonw, which has no console of its own. On Windows a console
+    child of a console-less parent gets a NEW console window - so every tasklist/netsh call
+    popped a black window on the desktop, once a minute, and the flash also woke the panel
+    that the idle dimmer had just turned off.
+    """
+    return {"creationflags": 0x08000000} if os.name == "nt" else {}
+
+
 def _run(cmd: list[str]) -> str:
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=20, errors="replace")
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=20, errors="replace",
+                           **_hidden())
         return r.stdout or ""
     except Exception:  # noqa: BLE001 - a missing tool must not kill the watcher
         return ""
@@ -437,9 +718,16 @@ def egress_tick(state: dict[str, Any], cfg: dict[str, Any], now: float | None = 
         rec = state["seen"].get(key)
         if rec is None:
             state["seen"][key] = {"first": now, "last": now, "count": 1, "gaps": []}
-            record("egress_new", key, {"proc": flow["proc"], "dest": flow["dest"],
-                                       "port": flow["port"], "pid": flow["pid"]})
-            emitted += 1
+            # Churn filter: a process opening many brand-new destinations is a scanner, not an
+            # intrusion. Count its new destinations inside the window and stay quiet past CHURN_MAX.
+            churn = state.setdefault("churn", {})
+            hist = [t for t in (churn.get(flow["proc"]) or []) if now - t <= CHURN_WINDOW]
+            hist.append(now)
+            churn[flow["proc"]] = hist
+            if len(hist) <= CHURN_MAX:
+                record("egress_new", key, {"proc": flow["proc"], "dest": flow["dest"],
+                                           "port": flow["port"], "pid": flow["pid"]})
+                emitted += 1
         else:
             rec["count"] = int(rec.get("count", 1)) + 1
             # Only a flow that went away and came back has a reconnect interval.
@@ -506,7 +794,7 @@ def _save_blocks(blocks: dict[str, Any]) -> None:
 
 def _run_ok(args: list[str], timeout: int = 20) -> tuple[bool, str]:
     try:
-        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, **_hidden())
     except Exception as exc:  # noqa: BLE001
         return False, str(exc)[:160]
     return r.returncode == 0, (r.stdout + r.stderr).strip()[:160]
@@ -823,10 +1111,21 @@ def summarise(rows: list[tuple[str, str, str, str]]) -> str:
             else:
                 lines.append(f"- {ts[:19]} new process with egress: {_clip(src, 40)} "
                              f"-> {_clip(d.get('dest'), 40)}:{d.get('port')}")
+    ac_rows = [(ts, kind, src, detail) for ts, kind, src, detail in rows
+               if kind.startswith(("hulud_", "agent_", "agentcfg_"))]
+    if ac_rows:
+        lines += ["", "## Agent config watch (AI-Hulud style poisoning of AGENTS.md / settings / skills)"]
+        for ts, kind, src, detail in ac_rows[:30]:
+            d = json.loads(detail)
+            if kind == "agentcfg_scan":
+                lines.append(f"- {ts[:19]} scan: {d.get('files')} files, {d.get('hits')} hits")
+            else:
+                lines.append(f"- {ts[:19]} {kind}: {_clip(src, 60)} | {_clip(d.get('why') or d.get('sample') or '', 90)}")
     return "\n".join(lines)
 
 
-def call_model(base_url: str, model: str, text: str, api_key: str = "", timeout: float = 180.0) -> str | None:
+def call_model(base_url: str, model: str, text: str, api_key: str = "", timeout: float = 180.0,
+               extra_headers: dict[str, str] | None = None) -> str | None:
     body = json.dumps({
         "model": model,
         "messages": [
@@ -838,6 +1137,8 @@ def call_model(base_url: str, model: str, text: str, api_key: str = "", timeout:
     headers = {"content-type": "application/json"}
     if api_key:
         headers["authorization"] = f"Bearer {api_key}"
+    if extra_headers:
+        headers.update({str(k): str(v) for k, v in extra_headers.items()})
     req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions", data=body,
                                  headers=headers)
     try:
@@ -879,7 +1180,8 @@ def brief(cfg: dict[str, Any]) -> Path:
         elif entry.get("api_key"):
             key = str(entry["api_key"])
         rewritten = call_model(base_url, model, text, key,
-                               float(entry.get("timeout") or 180.0))
+                               float(entry.get("timeout") or 180.0),
+                               entry.get("extra_headers"))
         if rewritten:
             text = rewritten
             break
@@ -911,6 +1213,8 @@ def main() -> None:
     ep = sub.add_parser("egress")
     ep.add_argument("--config", default="config.yaml")
     ep.add_argument("--interval", type=int, default=0)
+    ac = sub.add_parser("agentcfg")
+    ac.add_argument("--config", default="config.yaml", nargs="?")
     args = ap.parse_args()
 
     if args.cmd == "honeypot":
@@ -922,6 +1226,7 @@ def main() -> None:
             ports=cfg.get("ports") or [22, 2222],
             canaries=cfg.get("canaries") or ["passwords.txt"],
             interval=int(cfg.get("interval") or 60),
+            agentcfg=cfg.get("agentcfg") or {},
         )
         watch(w)
     elif args.cmd == "unblock":
@@ -939,6 +1244,11 @@ def main() -> None:
         if args.port:
             cfg.setdefault("bait", {})["listener_port"] = args.port
         listen(cfg)
+    elif args.cmd == "agentcfg":
+        cfg = load_cfg(args.config)
+        hits = agentcfg(cfg)
+        for h in hits[:60]:
+            print(f"  {h['kind']}  {h['path']}  | {h['why'][:120]}")
     elif args.cmd == "egress":
         cfg = load_cfg(args.config)
         if args.interval:

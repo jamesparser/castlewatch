@@ -17,9 +17,28 @@ canaries:
 
 interval: 120
 
+# AI-Hulud / agent-config poisoning watch (added 2026-12-21). Scans the repos, skills and
+# instruction files every `every` seconds; records only new or changed hits.
+agentcfg:
+  every: 43200
+  roots:
+    - C:/Users/agnesagent/work
+    - C:/Users/agnesagent/AppData/Local/hermes/skills
+    - C:/Users/agnesagent/.claude
+    - C:/Users/agnesagent/.agents
+    - C:/Users/agnesagent/AGENTS.md
+  exclude:
+    - C:/Users/agnesagent/work/castlewatch
+
 llm:
-  # owner 2026-12-06: CastleWatch writes its brief with the omega2 VPS MiniCPM
-  # (uncensored) as primary; the laptop LFM3 is the speed fallback when it is up.
+  # 2026-12-20: free Altare app (Docker llama.cpp, LFM3-1.7B-abliterated) first;
+  # omega2 MiniCPM and laptop LFM3 stay as fallbacks.
+  - base_url: http://us-dal03.altare.global:25867/v1
+    model: lfm3
+  - base_url: https://8080-908dfcb9-e01b-43c2-851f-aa6376b1e014.daytonaproxy01.net/v1
+    model: lfm3
+    extra_headers:
+      x-daytona-preview-token: kcgcnrethcn8rcrhe6k0uspltlkvefj9
   - base_url: http://100.95.44.48:8097/v1
     model: local
     api_key_env: MINICPM_API_KEY
