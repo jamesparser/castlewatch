@@ -129,7 +129,10 @@ def serve_one(client: socket.socket, addr: tuple[str, str]) -> None:
     # Our own scanners (vps_hunt probes 127.0.0.1:2222, the fleet health checks) opened
     # thousands of non-SSH connections a day and every one became an "ssh_error", burying
     # the real internet scanners. Loopback is never an attacker: close and record nothing.
-    if addr[0] in ("127.0.0.1", "::1"):
+    # ...except on the tunnel-facing listener (e.g. 2223): a public TCP tunnel
+    # (tools.moi) delivers real internet clients from 127.0.0.1, so only the
+    # direct listener 2222 skips loopback.
+    if addr[0] in ("127.0.0.1", "::1") and client.getsockname()[1] == 2222:
         try:
             client.close()
         except OSError:
