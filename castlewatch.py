@@ -1215,6 +1215,11 @@ def main() -> None:
     ep.add_argument("--interval", type=int, default=0)
     ac = sub.add_parser("agentcfg")
     ac.add_argument("--config", default="config.yaml", nargs="?")
+    dp = sub.add_parser("decoy", help="HTTP decoy that harvests credentials/API keys")
+    dp.add_argument("--host", default="127.0.0.1")
+    dp.add_argument("--port", type=int, default=8787)
+    cp = sub.add_parser("creds", help="list captured credentials")
+    cp.add_argument("--limit", type=int, default=50)
     args = ap.parse_args()
 
     if args.cmd == "honeypot":
@@ -1249,6 +1254,14 @@ def main() -> None:
         hits = agentcfg(cfg)
         for h in hits[:60]:
             print(f"  {h['kind']}  {h['path']}  | {h['why'][:120]}")
+    elif args.cmd == "decoy":
+        import castlewatch_decoy as cd
+        cd.decoy(args.host, args.port)
+    elif args.cmd == "creds":
+        import castlewatch_decoy as cd
+        for row in cd.creds_summary(args.limit):
+            print(f"{row['ts'][:19]}  {row['src']:<15} {row['kind']:<12} "
+                  f"{row['source']:<28} {row['value'][:90]}  x{row['seen']}")
     elif args.cmd == "egress":
         cfg = load_cfg(args.config)
         if args.interval:
